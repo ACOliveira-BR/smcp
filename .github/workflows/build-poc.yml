@@ -1,0 +1,63 @@
+name: Build Suno MCP PoC (Portable Single-File x64)
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-poc-windows-x64:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 10 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Restore dependencies
+        run: dotnet restore SunoMcpPoc.csproj -r win-x64
+
+      - name: Publish Portable Single-File EXE (win-x64)
+        run: >
+          dotnet publish SunoMcpPoc.csproj
+          -c Release
+          -r win-x64
+          --self-contained true
+          -p:PublishSingleFile=true
+          -p:IncludeNativeLibrariesForSelfExtract=true
+          -p:EnableCompressionInSingleFile=true
+          -p:DebugType=None
+          -p:DebugSymbols=false
+          -o dist/SunoMcpPoc_Portable
+
+      - name: Copy README
+        shell: pwsh
+        run: |
+          if (Test-Path "README.md") {
+            Copy-Item README.md -Destination dist/SunoMcpPoc_Portable/
+          }
+
+      - name: Create Portable ZIP
+        shell: pwsh
+        run: Compress-Archive -Path "dist/SunoMcpPoc_Portable/*" -DestinationPath "dist/SunoMcpPoc_Portable_x64.zip" -Force
+
+      - name: Upload Portable EXE Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: SunoMcpPoc_Portable_x64
+          path: dist/SunoMcpPoc_Portable_x64.zip
+          retention-days: 30
+
+      - name: Publish to GitHub Releases
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: poc-v2-latest
+          name: Suno MCP PoC (Portable Single-File x64)
+          files: dist/SunoMcpPoc_Portable_x64.zip
