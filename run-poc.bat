@@ -3,7 +3,7 @@ chcp 65001 >nul
 cd /d "%~dp0"
 
 echo ============================================================
-echo   Suno MCP Proof of Concept - Fase 2 (.NET 10)
+echo   Suno MCP Proof of Concept v3 - Fase 2 (.NET 10)
 echo ============================================================
 echo.
 

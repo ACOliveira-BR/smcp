@@ -23,10 +23,10 @@ internal static class Program
     {
         Console.OutputEncoding = Encoding.UTF8;
         Console.WriteLine("============================================================");
-        Console.WriteLine("  SUNO MCP PROOF OF CONCEPT (Fase 2 - Descoberta Real)");
+        Console.WriteLine("  SUNO MCP PROOF OF CONCEPT v3 (Fase 2 - Descoberta Real)");
         Console.WriteLine("============================================================");
         Console.WriteLine($"Endpoint: {SunoMcpEndpoint}");
-        Console.WriteLine($"Callback OAuth local: {RedirectUri}");
+        Console.WriteLine($"Callback OAuth: {RedirectUri}");
         Console.WriteLine();
 
         using var cts = new CancellationTokenSource();
@@ -46,6 +46,11 @@ internal static class Program
 
         try
         {
+            using var httpClient = new HttpClient
+            {
+                Timeout = Timeout.InfiniteTimeSpan
+            };
+
             var transportOptions = new HttpClientTransportOptions
             {
                 Endpoint = new Uri(SunoMcpEndpoint),
@@ -57,7 +62,7 @@ internal static class Program
                 }
             };
 
-            await using var transport = new HttpClientTransport(transportOptions);
+            await using var transport = new HttpClientTransport(transportOptions, httpClient);
 
             Console.WriteLine("[1/3] Conectando ao servidor MCP do Suno (Streamable HTTP + OAuth/PKCE)...");
             Console.WriteLine("      Se o navegador abrir, conclua o login/autorizacao da sua conta Suno.");
@@ -179,35 +184,113 @@ internal static class Program
         Uri redirectUri,
         CancellationToken cancellationToken)
     {
-        var prefix = $"{redirectUri.Scheme}://{redirectUri.Host}:{redirectUri.Port}/";
-        using var listener = new HttpListener();
-        listener.Prefixes.Add(prefix);
-        listener.Start();
+        HttpListener? listener = null;
+        Task<HttpListenerContext>? listenerTask = null;
+
+        try
+        {
+            var prefix = $"{redirectUri.Scheme}://{redirectUri.Host}:{redirectUri.Port}/";
+            listener = new HttpListener();
+            listener.Prefixes.Add(prefix);
+            listener.Start();
+            listenerTask = listener.GetContextAsync();
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"[AVISO] Listener local em 127.0.0.1 bloqueado ({ex.Message}).");
+            Console.WriteLine("        Usando modo manual de colagem da URL de retorno.");
+            listener?.Close();
+            listener = null;
+        }
 
         Console.WriteLine("[OAuth] Abrindo navegador padrao para autorizacao oficial do Suno...");
-        Process.Start(new ProcessStartInfo(authorizationUri.ToString()) { UseShellExecute = true });
+        Console.WriteLine($"[URL]   {authorizationUri}");
+        Console.WriteLine();
+
+        try
+        {
+            Process.Start(new ProcessStartInfo(authorizationUri.ToString()) { UseShellExecute = true });
+        }
+        catch
+        {
+            Console.WriteLine("[AVISO] Nao foi possivel abrir o navegador automaticamente. Copie e abra a URL acima.");
+        }
+
+        Console.WriteLine("------------------------------------------------------------");
+        Console.WriteLine("SE A REDE BLOQUEAR LOCALHOST (pagina de erro ao redirecionar):");
+        Console.WriteLine("1. Copie a URL completa da barra de endereco do navegador");
+        Console.WriteLine("   (ex: http://127.0.0.1:48322/callback?code=...)");
+        Console.WriteLine("2. Cole aqui abaixo e pressione Enter:");
+        Console.WriteLine("------------------------------------------------------------");
+        Console.Write("URL de retorno (ou aguarde redirecionamento automatico): ");
+
+        var consoleTask = Task.Run(() => Console.ReadLine(), cancellationToken);
 
         using var reg = cancellationToken.Register(() =>
         {
-            try { listener.Stop(); } catch { }
+            try { listener?.Stop(); } catch { }
         });
 
-        var context = await listener.GetContextAsync();
-        var query = HttpUtility.ParseQueryString(context.Request.Url?.Query ?? string.Empty);
-        var code = query["code"];
-        var error = query["error"];
+        try
+        {
+            if (listenerTask != null)
+            {
+                var winner = await Task.WhenAny(listenerTask, consoleTask);
+                if (winner == listenerTask && listenerTask.IsCompletedSuccessfully)
+                {
+                    var context = await listenerTask;
+                    var query = HttpUtility.ParseQueryString(context.Request.Url?.Query ?? string.Empty);
+                    var code = query["code"];
+                    var error = query["error"];
 
-        var html = string.IsNullOrWhiteSpace(error)
-            ? "<html><body style='font-family:sans-serif;background:#181a1e;color:#f2f4f8;padding:32px'><h2>Autorizacao concluida!</h2><p>Voce ja pode fechar esta aba e voltar ao terminal do SunoMcpPoc.</p></body></html>"
-            : $"<html><body style='font-family:sans-serif;background:#181a1e;color:#ff8a8a;padding:32px'><h2>Autorizacao recusada/erro</h2><p>{WebUtility.HtmlEncode(error)}</p></body></html>";
+                    var html = string.IsNullOrWhiteSpace(error)
+                        ? "<html><body style='font-family:sans-serif;background:#181a1e;color:#f2f4f8;padding:32px'><h2>Autorizacao concluida!</h2><p>Voce ja pode fechar esta aba e voltar ao terminal do SunoMcpPoc.</p></body></html>"
+                        : $"<html><body style='font-family:sans-serif;background:#181a1e;color:#ff8a8a;padding:32px'><h2>Autorizacao recusada/erro</h2><p>{WebUtility.HtmlEncode(error)}</p></body></html>";
 
-        var bytes = Encoding.UTF8.GetBytes(html);
-        context.Response.ContentType = "text/html; charset=utf-8";
-        context.Response.ContentLength64 = bytes.Length;
-        await context.Response.OutputStream.WriteAsync(bytes, cancellationToken);
-        context.Response.Close();
+                    var bytes = Encoding.UTF8.GetBytes(html);
+                    context.Response.ContentType = "text/html; charset=utf-8";
+                    context.Response.ContentLength64 = bytes.Length;
+                    await context.Response.OutputStream.WriteAsync(bytes, cancellationToken);
+                    context.Response.Close();
 
-        return code;
+                    Console.WriteLine();
+                    Console.WriteLine("[OK] Codigo OAuth recebido automaticamente via localhost.");
+                    return code;
+                }
+            }
+
+            var pasted = (await consoleTask)?.Trim();
+            if (string.IsNullOrWhiteSpace(pasted))
+                return null;
+
+            return ExtractCodeFromInput(pasted);
+        }
+        finally
+        {
+            try { listener?.Stop(); listener?.Close(); } catch { }
+        }
+    }
+
+    private static string? ExtractCodeFromInput(string input)
+    {
+        if (Uri.TryCreate(input, UriKind.Absolute, out var uri))
+        {
+            var query = HttpUtility.ParseQueryString(uri.Query);
+            var code = query["code"];
+            if (!string.IsNullOrWhiteSpace(code))
+                return code;
+        }
+
+        if (input.Contains("code=", StringComparison.OrdinalIgnoreCase))
+        {
+            var idx = input.IndexOf("code=", StringComparison.OrdinalIgnoreCase);
+            var query = HttpUtility.ParseQueryString(input[idx..]);
+            var code = query["code"];
+            if (!string.IsNullOrWhiteSpace(code))
+                return code;
+        }
+
+        return input;
     }
 
     private static async Task SaveReportAsync(Dictionary<string, object?> report)
