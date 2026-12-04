@@ -58,6 +58,6 @@ jobs:
       - name: Publish to GitHub Releases
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: poc-v2-latest
-          name: Suno MCP PoC (Portable Single-File x64)
+          tag_name: poc-v3-latest
+          name: Suno MCP PoC v3 (Manual Callback Fallback + No Timeout)
           files: dist/SunoMcpPoc_Portable_x64.zip
